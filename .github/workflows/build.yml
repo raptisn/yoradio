@@ -9,12 +9,31 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Install PlatformIO & Build
+
+      - name: Install PlatformIO & Dependencies
         run: |
           pip install platformio
+          pio pkg install -e esp32dev
+
+      - name: Patch Adafruit GFX Font & Build Firmware + SPIFFS
+        run: |
+          cp yoRadio/fonts/glcdfont.c .pio/libdeps/esp32dev/Adafruit\ GFX\ Library/glcdfont.c
           pio run -e esp32dev
-      - name: Upload firmware.bin
+          pio run -e esp32dev -t buildfs
+
+      - name: Merge Into Single 0x0 Binary
+        run: |
+          python3 ~/.platformio/packages/tool-esptoolpy/esptool.py --chip esp32 merge_bin \
+            -o E32R40T-merged-0x0.bin \
+            --flash_mode dio --flash_size 4MB \
+            0x1000 .pio/build/esp32dev/bootloader.bin \
+            0x8000 .pio/build/esp32dev/partitions.bin \
+            0x10000 .pio/build/esp32dev/firmware.bin \
+            0x210000 .pio/build/esp32dev/spiffs.bin
+
+      - name: Upload Merged Firmware Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: E32R40T-yoRadio-firmware
-          path: .pio/build/esp32dev/firmware.bin
+          name: E32R40T-yoRadio-merged
+          path: E32R40T-merged-0x0.bin
+
