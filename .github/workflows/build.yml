@@ -18,9 +18,24 @@ jobs:
       - name: Patch Font & Touchscreen Library, Then Build
         run: |
           cp yoRadio/fonts/glcdfont.c .pio/libdeps/esp32dev/Adafruit\ GFX\ Library/glcdfont.c
-          sed -i 's/bool begin();/bool begin(SPIClass \&wspi = SPI);/' .pio/libdeps/esp32dev/XPT2046_Touchscreen/XPT2046_Touchscreen.h
-          sed -i 's/bool XPT2046_Touchscreen::begin()/bool XPT2046_Touchscreen::begin(SPIClass \&wspi)/' .pio/libdeps/esp32dev/XPT2046_Touchscreen/XPT2046_Touchscreen.cpp
-          sed -i 's/SPI\./wspi./g' .pio/libdeps/esp32dev/XPT2046_Touchscreen/XPT2046_Touchscreen.cpp
+          python3 - << 'EOF'
+          h_path = ".pio/libdeps/esp32dev/XPT2046_Touchscreen/XPT2046_Touchscreen.h"
+          cpp_path = ".pio/libdeps/esp32dev/XPT2046_Touchscreen/XPT2046_Touchscreen.cpp"
+
+          with open(h_path, "r") as f:
+              h = f.read()
+          h = h.replace("bool begin();", "bool begin(SPIClass &wspi = SPI);\n\tSPIClass *_pspi = nullptr;")
+          with open(h_path, "w") as f:
+              f.write(h)
+
+          with open(cpp_path, "r") as f:
+              cpp = f.read()
+          cpp = cpp.replace("bool XPT2046_Touchscreen::begin()", "bool XPT2046_Touchscreen::begin(SPIClass &wspi)")
+          cpp = cpp.replace("SPI.begin();", "_pspi = &wspi;\n\t_pspi->begin();")
+          cpp = cpp.replace("SPI.", "_pspi->")
+          with open(cpp_path, "w") as f:
+              f.write(cpp)
+          EOF
           pio run -e esp32dev
           pio run -e esp32dev -t buildfs
 
