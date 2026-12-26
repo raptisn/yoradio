@@ -15,29 +15,153 @@ jobs:
           pip install platformio
           pio pkg install -e esp32dev
 
-      - name: Patch Font & Touchscreen Library, Then Build
+      - name: Setup Custom XPT2046_Touchscreen & Patch Font
         run: |
           cp yoRadio/fonts/glcdfont.c .pio/libdeps/esp32dev/Adafruit\ GFX\ Library/glcdfont.c
-          python3 - << 'EOF'
-          import re
-          h_path = ".pio/libdeps/esp32dev/XPT2046_Touchscreen/XPT2046_Touchscreen.h"
-          cpp_path = ".pio/libdeps/esp32dev/XPT2046_Touchscreen/XPT2046_Touchscreen.cpp"
+          mkdir -p lib/XPT2046_Touchscreen
+          cat << 'EOF' > lib/XPT2046_Touchscreen/XPT2046_Touchscreen.h
+          #ifndef _XPT2046_Touchscreen_h_
+          #define _XPT2046_Touchscreen_h_
+          #include "Arduino.h"
+          #include <SPI.h>
 
-          with open(h_path, "r") as f:
-              h = f.read()
-          h = re.sub(r"bool\s+begin\s*\(\s*(?:void)?\s*\)\s*;", "bool begin(SPIClass &wspi = SPI);\n\tSPIClass *_pspi = nullptr;", h)
-          with open(h_path, "w") as f:
-              f.write(h)
+          class TS_Point {
+          public:
+            TS_Point(void) : x(0), y(0), z(0) {}
+            TS_Point(int16_t x, int16_t y, int16_t z) : x(x), y(y), z(z) {}
+            bool operator==(TS_Point p) { return ((p.x == x) && (p.y == y) && (p.z == z)); }
+            bool operator!=(TS_Point p) { return ((p.x != x) || (p.y != y) || (p.z != z)); }
+            int16_t x, y, z;
+          };
 
-          with open(cpp_path, "r") as f:
-              cpp = f.read()
-          cpp = re.sub(r"bool\s+XPT2046_Touchscreen::begin\s*\(\s*(?:void)?\s*\)", "bool XPT2046_Touchscreen::begin(SPIClass &wspi)", cpp)
-          cpp = cpp.replace("SPI.begin();", "_pspi = &wspi;\n\t_pspi->begin();")
-          cpp = cpp.replace("SPI.", "_pspi->")
-          with open(cpp_path, "w") as f:
-              f.write(cpp)
+          class XPT2046_Touchscreen {
+          public:
+            constexpr XPT2046_Touchscreen(uint8_t cspin, uint8_t tirq=255)
+              : csPin(cspin), tirqPin(tirq) { }
+            bool begin(SPIClass &wspi = SPI);
+            TS_Point getPoint();
+            bool tirqTouched();
+            bool touched();
+            void readData(uint16_t *x, uint16_t *y, uint8_t *z);
+            bool bufferEmpty();
+            uint8_t bufferSize() { return 1; }
+            void setRotation(uint8_t n) { rotation = n % 4; }
+          private:
+            void update();
+            uint8_t csPin, tirqPin, rotation=1;
+            int16_t xraw=0, yraw=0, zraw=0;
+            uint32_t msraw=0x80000000;
+            SPIClass *_pspi = nullptr;
+          };
+          #endif
           EOF
-          grep -n "begin(" .pio/libdeps/esp32dev/XPT2046_Touchscreen/XPT2046_Touchscreen.h
+
+          cat << 'EOF' > lib/XPT2046_Touchscreen/XPT2046_Touchscreen.cpp
+          #include "XPT2046_Touchscreen.h"
+          #define Z_THRESHOLD     400
+          #define Z_THRESHOLD_INT 75
+          #define MSEC_THRESHOLD  3
+          #define SPI_SETTING     SPISettings(2000000, MSBFIRST, SPI_MODE0)
+
+          static XPT2046_Touchscreen *isrPinptr;
+          void isrPin(void);
+
+          bool XPT2046_Touchscreen::begin(SPIClass &wspi) {
+            _pspi = &wspi;
+            _pspi->begin();
+            pinMode(csPin, OUTPUT);
+            digitalWrite(csPin, HIGH);
+            if (255 != tirqPin) {
+              pinMode(tirqPin, INPUT);
+              attachInterrupt(digitalPinToInterrupt(tirqPin), isrPin, FALLING);
+              isrPinptr = this;
+            }
+            return true;
+          }
+
+          volatile bool isrWake = true;
+          void IRAM_ATTR isrPin(void) {
+            XPT2046_Touchscreen *o = isrPinptr;
+            isrWake = true;
+          }
+
+          TS_Point XPT2046_Touchscreen::getPoint() {
+            update();
+            return TS_Point(xraw, yraw, zraw);
+          }
+
+          bool XPT2046_Touchscreen::tirqTouched() { return isrWake; }
+
+          bool XPT2046_Touchscreen::touched() {
+            update();
+            return (zraw >= Z_THRESHOLD);
+          }
+
+          void XPT2046_Touchscreen::readData(uint16_t *x, uint16_t *y, uint8_t *z) {
+            update();
+            *x = xraw; *y = yraw; *z = zraw;
+          }
+
+          bool XPT2046_Touchscreen::bufferEmpty() {
+            return ((millis() - msraw) < MSEC_THRESHOLD);
+          }
+
+          static int16_t besttwoavg(int16_t x, int16_t y, int16_t z) {
+            int16_t da = (x > y) ? x - y : y - x;
+            int16_t db = (x > z) ? x - z : z - x;
+            int16_t dc = (z > y) ? z - y : y - z;
+            if (da <= db && da <= dc) return (x + y) >> 1;
+            else if (db <= da && db <= dc) return (x + z) >> 1;
+            return (y + z) >> 1;
+          }
+
+          void XPT2046_Touchscreen::update() {
+            int16_t data[6];
+            if (!isrWake) return;
+            uint32_t now = millis();
+            if (now - msraw < MSEC_THRESHOLD) return;
+            if (!_pspi) _pspi = &SPI;
+            _pspi->beginTransaction(SPI_SETTING);
+            digitalWrite(csPin, LOW);
+            _pspi->transfer(0xB1);
+            int16_t z1 = _pspi->transfer16(0xC1) >> 3;
+            int z = z1 + 4095;
+            int16_t z2 = _pspi->transfer16(0x91) >> 3;
+            z -= z2;
+            if (z >= Z_THRESHOLD) {
+              _pspi->transfer16(0x91);
+              data[0] = _pspi->transfer16(0xD1) >> 3;
+              data[1] = _pspi->transfer16(0x91) >> 3;
+              data[2] = _pspi->transfer16(0xD1) >> 3;
+              data[3] = _pspi->transfer16(0x91) >> 3;
+            } else {
+              data[0] = data[1] = data[2] = data[3] = 0;
+            }
+            data[4] = _pspi->transfer16(0xD0) >> 3;
+            data[5] = _pspi->transfer16(0x00) >> 3;
+            digitalWrite(csPin, HIGH);
+            _pspi->endTransaction();
+            if (z < 0) z = 0;
+            if (z < Z_THRESHOLD) {
+              zraw = 0;
+              if (z < Z_THRESHOLD_INT && 255 != tirqPin) isrWake = false;
+              return;
+            }
+            zraw = z;
+            int16_t x = besttwoavg(data[0], data[2], data[4]);
+            int16_t y = besttwoavg(data[1], data[3], data[5]);
+            msraw = now;
+            switch (rotation) {
+              case 0: xraw = 4095 - y; yraw = x; break;
+              case 1: xraw = x; yraw = y; break;
+              case 2: xraw = y; yraw = 4095 - x; break;
+              default: xraw = 4095 - x; yraw = 4095 - y;
+            }
+          }
+          EOF
+
+      - name: Build Firmware & SPIFFS
+        run: |
           pio run -e esp32dev
           pio run -e esp32dev -t buildfs
 
@@ -56,3 +180,4 @@ jobs:
         with:
           name: E32R40T-yoRadio-merged
           path: E32R40T-merged-0x0.bin
+
