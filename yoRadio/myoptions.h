@@ -22,4 +22,8 @@
 /* Audio: Internal DAC (GPIO 26) — No External DAC */
 #define I2S_INTERNAL        true
 
+/* Onboard FM8002E Amp Control (Active-LOW enable) */
+#define MUTE_PIN            4
+#define MUTE_VAL            HIGH
+
 #endif
