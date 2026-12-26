@@ -15,9 +15,12 @@ jobs:
           pip install platformio
           pio pkg install -e esp32dev
 
-      - name: Patch Adafruit GFX Font & Build Firmware + SPIFFS
+      - name: Patch Font & Touchscreen Library, Then Build
         run: |
           cp yoRadio/fonts/glcdfont.c .pio/libdeps/esp32dev/Adafruit\ GFX\ Library/glcdfont.c
+          sed -i 's/bool begin();/bool begin(SPIClass \&wspi = SPI);/' .pio/libdeps/esp32dev/XPT2046_Touchscreen/XPT2046_Touchscreen.h
+          sed -i 's/bool XPT2046_Touchscreen::begin()/bool XPT2046_Touchscreen::begin(SPIClass \&wspi)/' .pio/libdeps/esp32dev/XPT2046_Touchscreen/XPT2046_Touchscreen.cpp
+          sed -i 's/SPI\./wspi./g' .pio/libdeps/esp32dev/XPT2046_Touchscreen/XPT2046_Touchscreen.cpp
           pio run -e esp32dev
           pio run -e esp32dev -t buildfs
 
@@ -36,5 +39,3 @@ jobs:
         with:
           name: E32R40T-yoRadio-merged
           path: E32R40T-merged-0x0.bin
-
-
