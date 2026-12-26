@@ -19,23 +19,25 @@ jobs:
         run: |
           cp yoRadio/fonts/glcdfont.c .pio/libdeps/esp32dev/Adafruit\ GFX\ Library/glcdfont.c
           python3 - << 'EOF'
+          import re
           h_path = ".pio/libdeps/esp32dev/XPT2046_Touchscreen/XPT2046_Touchscreen.h"
           cpp_path = ".pio/libdeps/esp32dev/XPT2046_Touchscreen/XPT2046_Touchscreen.cpp"
 
           with open(h_path, "r") as f:
               h = f.read()
-          h = h.replace("bool begin();", "bool begin(SPIClass &wspi = SPI);\n\tSPIClass *_pspi = nullptr;")
+          h = re.sub(r"bool\s+begin\s*\(\s*(?:void)?\s*\)\s*;", "bool begin(SPIClass &wspi = SPI);\n\tSPIClass *_pspi = nullptr;", h)
           with open(h_path, "w") as f:
               f.write(h)
 
           with open(cpp_path, "r") as f:
               cpp = f.read()
-          cpp = cpp.replace("bool XPT2046_Touchscreen::begin()", "bool XPT2046_Touchscreen::begin(SPIClass &wspi)")
+          cpp = re.sub(r"bool\s+XPT2046_Touchscreen::begin\s*\(\s*(?:void)?\s*\)", "bool XPT2046_Touchscreen::begin(SPIClass &wspi)", cpp)
           cpp = cpp.replace("SPI.begin();", "_pspi = &wspi;\n\t_pspi->begin();")
           cpp = cpp.replace("SPI.", "_pspi->")
           with open(cpp_path, "w") as f:
               f.write(cpp)
           EOF
+          grep -n "begin(" .pio/libdeps/esp32dev/XPT2046_Touchscreen/XPT2046_Touchscreen.h
           pio run -e esp32dev
           pio run -e esp32dev -t buildfs
 
